@@ -1,6 +1,6 @@
 """14 · semantic_cache — a simple in-memory semantic cache.
 
-Embeds each question with the same Jina model used for retrieval, keeps a
+Embeds each question with the same local model used for retrieval, keeps a
 *bounded* in-memory list of (embedding, question, answer, timestamp), and
 on a new question compares by cosine similarity. Above
 config.SEMANTIC_CACHE_THRESHOLD -> return the cached answer instantly,
@@ -23,8 +23,6 @@ import time
 from collections import deque
 
 import numpy as np
-from langsmith import traceable
-
 from hr_assistant import config
 from hr_assistant.embeddings import get_embeddings_model
 
@@ -61,15 +59,13 @@ class SemanticCache:
         cutoff = time.monotonic() - self.ttl_seconds
         return [e for e in self._entries if e["stored_at"] >= cutoff]
 
-    @traceable(name="semantic_cache_lookup")
-    def lookup(self, question: str) -> str | None:
-        """Return the cached answer for a near-duplicate question, or None."""
+    def lookup_with_embedding(self, question: str) -> tuple[str | None, list[float]]:
+        """Return a possible cached answer and the query vector for retrieval."""
+        raw = self._embed(question)
         entries = self._fresh_entries()
         if not entries:
             logger.info("CACHE MISS (cache empty)")
-            return None
-
-        raw = self._embed(question)
+            return None, raw.tolist()
         query = raw / (np.linalg.norm(raw) or 1.0)
 
         # One matrix-vector product instead of a Python loop over entries.
@@ -88,10 +84,15 @@ class SemanticCache:
                 best_score,
                 best["question"],
             )
-            return best["answer"]
+            return best["answer"], raw.tolist()
 
         logger.info("CACHE MISS (best similarity=%.3f)", best_score)
-        return None
+        return None, raw.tolist()
+
+    def lookup(self, question: str) -> str | None:
+        """Return the cached answer for a near-duplicate question, or None."""
+        answer, _embedding = self.lookup_with_embedding(question)
+        return answer
 
     def store(self, question: str, answer: str) -> None:
         # Reuses lookup()'s embedding when the question matches — see _embed().

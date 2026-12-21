@@ -1,54 +1,105 @@
 # HR Policy Assistant
 
-A working RAG agent that answers HR-policy questions from real policy
-documents — retrieval, metadata filtering, hybrid search, and re-ranking
-for grounded answers. Hardened with guardrails, memory, and a semantic
-cache; deployed to Google Cloud Run behind Google OAuth, with every model
-call routed through a LiteLLM fallback (Gemini → Groq).
+HR policy RAG assistant for PDF, DOCX, TXT, and Markdown documents. It keeps
+local Sentence Transformers embeddings, persistent local Qdrant, CrossEncoder
+reranking, active-document filtering, source citations, and LangGraph workflow.
+Answer generation can use local Ollama/Qwen or the configured Gemini provider.
 
-## Quick start
+## Start locally
 
-```bash
-cp .env.example .env          # then fill in the values (see below)
-pip install -r requirements.txt
-gcloud auth application-default login
+Requirements: Windows 10/11, Python 3.11+, Ollama for the default local provider.
+The configured Ollama model is `qwen2.5:3b`; the setup script does not download
+LLM models.
 
-python ingest.py              # local data/ -> GCS -> Qdrant (run once)
-python main.py                # CLI demo
-streamlit run app.py          # chat UI
+```powershell
+.\scripts\setup.ps1
+.\run.ps1
 ```
 
-`.env` needs: `PROJECT_ID`, `LOCATION`, `GCS_BUCKET_NAME`, `JINA_API_KEY`,
-`QDRANT_URL`, `QDRANT_API_KEY`. `GROQ_API_KEY` enables the app's fallback
-model (Gemini → Groq) and is required by `evaluate.py`; `LANGSMITH_API_KEY`
-is also required by `evaluate.py`. Local dev without a Model Armor
-template: set `GUARDRAIL_PROVIDER=gemini_lite` (or `none`). Full
-provisioning: **[commands/commands.md](commands/commands.md)**.
+Open `http://localhost:8501`, upload HR documents, and chat. The application
+checks that Ollama responds and the configured model is installed. It never
+falls back to Gemini automatically.
 
-## The scripts
+## Architecture
 
-| Command | What it does |
-|---|---|
-| `python ingest.py` | Ingest the corpus: local `data/` → GCS raw → GCS processed → Qdrant. Idempotent — skips a collection that already exists (`--force` to rebuild). |
-| `python main.py` | CLI demo — the full secure pipeline (guardrails + scope filter + cache). Bootstraps ingestion on first run if needed. |
-| `streamlit run app.py` | The chat UI. Same secure pipeline and bootstrap behavior. |
-| `python demo_reliability.py` | The reliability walkthrough — same pipeline against the noisy corpus: guardrails, scope filter, memory, cache. |
-| `python evaluate.py` | Answer-quality eval (correctness + groundedness), uploaded to LangSmith. Separate from everything else. |
-| `python redteam_test.py` | 7-attack adversarial pass; output to `results/`. |
-| `python -m hr_assistant.tracing` | Check that LangSmith tracing is wired up. |
+```text
+Streamlit
+  -> local filesystem documents and active metadata
+  -> PDF/DOCX/TXT/MD extraction and chunking
+  -> cached Sentence Transformers embeddings
+  -> persistent local Qdrant with active-document filters
+  -> local CrossEncoder reranking
+  -> LangGraph retrieve-then-generate workflow
+  -> one selected provider: Ollama/Qwen or Gemini
+  -> grounded, cited answer (or refusal when evidence is unavailable)
+```
 
-Local Docker: `docker compose up` (app), `docker compose run --rm eval`.
+The normal answer route retrieves once, then generates once. When no relevant
+evidence is retrieved, it returns the configured refusal without making an LLM
+request. The deterministic local guardrail is not equivalent to a managed
+cloud safety service.
 
-## Documentation
+## Provider selection
 
-Read `docs/` in order:
+Copy `.env.example` to `.env`. Defaults:
 
-**The project** — [01 Overview](docs/01-overview.md) · [02 Tech Stack](docs/02-tech-stack.md)
+```dotenv
+LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=qwen2.5:3b
+OLLAMA_NUM_CTX=4096
+OLLAMA_NUM_PREDICT=512
+OLLAMA_REQUEST_TIMEOUT=120
+```
 
-**The RAG pipeline** — [03 Document Processing](docs/03-document-processing.md) · [04 Chunking & Embeddings](docs/04-chunking-and-embeddings.md) · [05 Retrieval & Vector Storage](docs/05-retrieval-and-vector-storage.md) · [06 Filtering & Hybrid Search](docs/06-filtering-and-hybrid-search.md) · [07 Re-ranking](docs/07-re-ranking.md) · [08 The Agent](docs/08-the-agent.md)
+No Gemini key is needed for Ollama. Ollama must be running and the configured
+model must already be installed. If it is missing, install it yourself with
+`ollama pull qwen2.5:3b`; setup does not download it.
 
-**Reliability** — [09 Noisy Corpus, Memory & Cache](docs/09-reliability.md) · [10 Evaluation & Red-Teaming](docs/10-evaluation-and-redteam.md)
+To select Gemini instead, set `LLM_PROVIDER=gemini` and provide
+`GEMINI_API_KEY` and `GEMINI_MODEL` in `.env`. The provider is chosen from
+configuration; there is no implicit provider fallback. Credentials are not
+printed or shown in the UI.
 
-**Deployment & governance** — [11 GCP, APIs & IAM](docs/11-gcp-apis-and-iam.md) · [12 Containerization & Cloud Run](docs/12-containerization-and-cloud-run.md) · [13 Access Control](docs/13-access-control.md) · [14 LLM Routing & Fallback](docs/14-llm-routing.md) · [15 Content Guardrails](docs/15-content-guardrails.md) · [16 Hosting Architecture](docs/16-hosting-architecture.md)
+## Performance and diagnostics
 
-**Reference** — [commands/commands.md](commands/commands.md) (every command, creation to teardown) · [summary.md](summary.md) (project snapshot + known limitations, for handoff)
+Embedding and CrossEncoder objects are process-cached. They use CUDA when
+PyTorch detects an available GPU; Ollama manages its own GPU placement. The
+normal request logs embedding, Qdrant, reranking, model-generation, and total
+response durations. The chat UI also shows provider and total response time.
+
+Ollama calls use `OLLAMA_REQUEST_TIMEOUT`. Gemini uses
+`GEMINI_REQUEST_TIMEOUT_SECONDS`. Both model calls have automatic retries
+disabled by default to avoid long hidden retry loops.
+
+## Commands
+
+```powershell
+.\scripts\setup.ps1       # install Python dependencies and local embedding/reranker assets
+.\scripts\ingest.ps1      # synchronize active local documents into Qdrant
+.\run.ps1                 # check provider/model and start Streamlit
+python -m compileall -q hr_assistant app.py main.py ingest.py
+python -m pytest -q
+```
+
+## Other configuration
+
+- `EMBEDDING_MODEL_NAME`, `RERANKER_MODEL_NAME`: local model identifiers
+- `CHUNK_SIZE`, `CHUNK_OVERLAP`, `TOP_K_RESULTS`, `RERANK_CANDIDATE_K`
+- `RELEVANCE_THRESHOLD`, `MAX_UPLOAD_MB`, `GUARDRAIL_PROVIDER`
+- `STORAGE_DIR`, `DOCUMENTS_DIR`, `PROCESSED_DIR`, `METADATA_DIR`, `VECTOR_DB_DIR`
+
+`.env` is ignored by Git. No GCP project, cloud bucket, Qdrant Cloud, Groq,
+OpenRouter, or external embedding/reranking API is required.
+
+## Local data paths
+
+- `storage/documents`: active uploaded source files
+- `storage/processed`: extracted text records
+- `storage/metadata`: document index and ingestion status
+- `storage/vector_db`: persistent Qdrant
+- `storage/embeddings`: model/cache data
+
+Tests mock model-provider requests and cover document processing, active
+filtering, vector lifecycle, grounded workflow, provider selection, timeout
+configuration, and citations.

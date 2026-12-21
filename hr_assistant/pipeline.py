@@ -12,11 +12,19 @@ it already built, and bootstrap it once only on a completely fresh setup.
 """
 
 import logging
+import time
 
+from langchain_core.callbacks import BaseCallbackHandler
 from hr_assistant import config, thread_memory
-from hr_assistant.agent import create_hr_agent, create_reliability_agent
+from hr_assistant.agent import (
+    GenerationFailure,
+    RetrievalFailure,
+    create_hr_agent,
+    create_reliability_agent,
+)
 from hr_assistant.guardrails import check_input, check_output
 from hr_assistant.llm import get_llm
+from hr_assistant.llm import provider_error_message
 from hr_assistant.semantic_cache import SemanticCache
 from hr_assistant.tools import create_guarded_search_tool, create_search_tool
 from hr_assistant.vector_store import collection_exists, load_vector_store
@@ -27,6 +35,54 @@ INPUT_BLOCKED_MESSAGE = "I can't process that request — it was flagged by the 
 OUTPUT_BLOCKED_MESSAGE = "I can't share that answer as generated — it was flagged by the output safety guardrail."
 
 
+class _GenerationTimingHandler(BaseCallbackHandler):
+    """Log every LLM generation inside one LangGraph invocation."""
+
+    def __init__(self, provider: str):
+        self.provider = provider
+        self.started: dict[str, float] = {}
+        self.call_count = 0
+
+    def on_chat_model_start(
+        self,
+        serialized,
+        messages,
+        *,
+        run_id,
+        parent_run_id=None,
+        tags=None,
+        metadata=None,
+        **kwargs,
+    ) -> None:
+        self.call_count += 1
+        self.started[str(run_id)] = time.perf_counter()
+        logger.info(
+            "LLM_GENERATION purpose=grounded_answer provider=%s call=%d started",
+            self.provider,
+            self.call_count,
+        )
+
+    def on_llm_end(self, response, *, run_id, parent_run_id=None, **kwargs) -> None:
+        started = self.started.pop(str(run_id), None)
+        if started is not None:
+            logger.info(
+                "LLM_GENERATION purpose=grounded_answer provider=%s call=%d elapsed_s=%.3f",
+                self.provider,
+                self.call_count,
+                time.perf_counter() - started,
+            )
+
+    def on_llm_error(self, error, *, run_id, parent_run_id=None, **kwargs) -> None:
+        started = self.started.pop(str(run_id), None)
+        if started is not None:
+            logger.warning(
+                "LLM_GENERATION purpose=grounded_answer provider=%s call=%d failed elapsed_s=%.3f",
+                self.provider,
+                self.call_count,
+                time.perf_counter() - started,
+            )
+
+
 # ── Builders ──────────────────────────────────────────────────────────────
 
 def _bootstrap_collection(collection_name: str, ingest_fn) -> None:
@@ -34,11 +90,11 @@ def _bootstrap_collection(collection_name: str, ingest_fn) -> None:
     upload the corpus and ingest once. After that this is a no-op and
     startup is just a connect."""
     if collection_exists(collection_name):
+        if collection_name == config.QDRANT_COLLECTION_NAME:
+            from hr_assistant.ingestion import reconcile_index_from_active_documents
+            reconcile_index_from_active_documents()
         return
     logger.info("Collection '%s' not found — running first-time ingestion.", collection_name)
-    from hr_assistant.ingestion import upload_corpus_to_gcs
-
-    upload_corpus_to_gcs()
     ingest_fn()
 
 
@@ -46,7 +102,6 @@ def _build_guarded_assistant(collection_name: str, ingest_fn):
     """The secure stack: guarded search tool + RELIABILITY_SYSTEM_PROMPT +
     short-term memory + a semantic cache. Returns (agent, cache). ask() adds
     the input/output safety guardrails around this."""
-    config.check_api_keys()
     _bootstrap_collection(collection_name, ingest_fn)
 
     vector_store = load_vector_store(collection_name)
@@ -77,7 +132,6 @@ def build_plain_assistant():
     (redteam_test.py). Returns a bare agent; drive it with ask_plain()."""
     from hr_assistant.ingestion import ingest_hr_policies
 
-    config.check_api_keys()
     _bootstrap_collection(config.QDRANT_COLLECTION_NAME, ingest_hr_policies)
 
     vector_store = load_vector_store(config.QDRANT_COLLECTION_NAME)
@@ -102,6 +156,20 @@ def ask(agent, cache, question: str, thread_id: str = "default-session") -> str:
     conversation (one per Streamlit session). A cache hit and an output
     block are both written into that memory so a follow-up still sees the
     turn, and a blocked answer never lingers in context."""
+    total_started = time.perf_counter()
+    generation_timing = _GenerationTimingHandler(config.LLM_PROVIDER)
+    try:
+        return _ask(agent, cache, question, thread_id, generation_timing)
+    finally:
+        logger.info(
+            "TOTAL_RESPONSE provider=%s elapsed_s=%.3f model_calls=%d",
+            config.LLM_PROVIDER,
+            time.perf_counter() - total_started,
+            generation_timing.call_count,
+        )
+
+
+def _ask(agent, cache, question, thread_id, generation_timing) -> str:
     screen_text = thread_memory.input_text_for_screening(agent, question, thread_id)
     input_ok, input_reason = check_input(screen_text)
     logger.info("INPUT GUARDRAIL: %s (%s)", "pass" if input_ok else "block", input_reason)
@@ -110,13 +178,26 @@ def ask(agent, cache, question: str, thread_id: str = "default-session") -> str:
         # blocked prompt out of the model's context entirely.
         return INPUT_BLOCKED_MESSAGE
 
-    cached_answer = cache.lookup(question)
+    cached_answer, query_embedding = cache.lookup_with_embedding(question)
     if cached_answer is not None:
         thread_memory.record_turn(agent, thread_id, question, cached_answer)
         return cached_answer
 
-    message = thread_memory.invoke_agent(agent, question, thread_id)
-    answer = message.text
+    try:
+        message = thread_memory.invoke_agent(
+            agent,
+            question,
+            thread_id,
+            query_embedding=query_embedding,
+            callbacks=[generation_timing],
+        )
+        answer = message.text
+    except RetrievalFailure:
+        return "Document retrieval failed. Check local Qdrant availability and the indexed documents, then retry."
+    except GenerationFailure as exc:
+        return provider_error_message(exc.__cause__ or exc)
+    except Exception as exc:
+        return provider_error_message(exc)
 
     output_ok, output_reason = check_output(answer)
     logger.info("OUTPUT GUARDRAIL: %s (%s)", "pass" if output_ok else "block", output_reason)

@@ -24,11 +24,20 @@ from hr_assistant import config
 logger = logging.getLogger(__name__)
 
 
-def thread_config(thread_id: str) -> dict:
-    return {"configurable": {"thread_id": thread_id}}
+def thread_config(thread_id: str, configurable: dict | None = None) -> dict:
+    values = {"thread_id": thread_id}
+    if configurable:
+        values.update(configurable)
+    return {"configurable": values}
 
 
-def invoke_agent(agent, question: str, thread_id: str):
+def invoke_agent(
+    agent,
+    question: str,
+    thread_id: str,
+    query_embedding: list[float] | None = None,
+    callbacks=None,
+):
     """Run one turn and return the final message object.
 
     Callers read `.text` off it (not `.content`) — Gemini 2.5+ returns
@@ -38,7 +47,13 @@ def invoke_agent(agent, question: str, thread_id: str):
     memory by id."""
     response = agent.invoke(
         {"messages": [{"role": "user", "content": question}]},
-        config=thread_config(thread_id),
+        config={
+            **thread_config(
+                thread_id,
+                {"query_embedding": query_embedding} if query_embedding is not None else None,
+            ),
+            "callbacks": callbacks or [],
+        },
     )
     return response["messages"][-1]
 

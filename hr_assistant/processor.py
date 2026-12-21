@@ -1,99 +1,102 @@
-"""05 · processor — parse raw binary formats to plain text, once.
+"""05 · processor - PDF, DOCX, TXT, and Markdown extraction."""
 
-    raw/<prefix>/file.pdf|docx|pptx  --parse-->  processed/<prefix>/file.json
-
-Called by the ingestion pipeline (09) so PDFs/DOCX/PPTX are parsed a single
-time, not on every vector-store rebuild. document_loader.py (04) then reads
-the JSON back. .txt needs no parsing and is handled directly in (04).
-"""
-
-import io
 import json
-import logging
+import os
+from pathlib import Path
 
-from docx import Document as DocxReader
-from google.cloud import storage
-from pptx import Presentation
-from pypdf import PdfReader
+import fitz
+from docx import Document as DocxDocument
+from langchain_core.documents import Document
 
-from hr_assistant import config
-from hr_assistant.document_loader import extract_policy_category
-
-logger = logging.getLogger(__name__)
-
-_RAW_TO_PROCESSED = {
-    config.GCS_PREFIX: config.PROCESSED_HR_PREFIX,
-    config.NOISE_GCS_PREFIX: config.PROCESSED_NOISE_PREFIX,
-}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
 
 
-def _parse_pdf(raw_bytes: bytes) -> str:
-    reader = PdfReader(io.BytesIO(raw_bytes))
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
+def extract_policy_category(text: str) -> str:
+    for line in text.splitlines()[:5]:
+        stripped = line.strip().lower()
+        if stripped.startswith("policy category:"):
+            return line.split(":", 1)[1].strip()
+        if stripped.startswith("category:"):
+            return line.split(":", 1)[1].strip()
+    return "Unknown"
 
 
-def _parse_docx(raw_bytes: bytes) -> str:
-    doc = DocxReader(io.BytesIO(raw_bytes))
-    return "\n".join(p.text for p in doc.paragraphs)
+def _clean_text(text: str) -> str:
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    return "\n".join(line for line in lines if line).strip()
 
 
-def _parse_pptx(raw_bytes: bytes) -> str:
-    prs = Presentation(io.BytesIO(raw_bytes))
-    lines = []
-    for slide in prs.slides:
-        if slide.shapes.title is not None:
-            lines.append(slide.shapes.title.text)
-        for shape in slide.shapes:
-            if shape.has_text_frame and shape != slide.shapes.title:
-                lines.append(shape.text_frame.text)
-    return "\n".join(lines)
+def parse_document(path: str) -> list[Document]:
+    file_path = Path(path)
+    extension = file_path.suffix.lower()
+    if extension not in SUPPORTED_EXTENSIONS:
+        raise ValueError(f"Unsupported file type: {extension or '<none>'}")
 
-
-_PARSERS = {".pdf": _parse_pdf, ".docx": _parse_docx, ".pptx": _parse_pptx}
-
-
-def parse_blob(blob) -> str:
-    """Download a blob and return its plain text, dispatching on extension.
-    .txt decodes directly; other formats go through the matching parser."""
-    ext = "." + blob.name.rsplit(".", 1)[-1].lower() if "." in blob.name else ""
-    if ext == ".txt":
-        return blob.download_as_text()
-    parser = _PARSERS.get(ext)
-    if parser is None:
-        raise ValueError(f"No parser registered for file extension {ext!r} ({blob.name})")
-    return parser(blob.download_as_bytes())
-
-
-def process_raw_to_json(bucket_name: str = config.GCS_BUCKET_NAME) -> int:
-    """Parse every raw file (any format) and write it as a processed JSON
-    record in GCS. Returns how many records were written.
-
-    The record holds exactly what load_processed_documents_from_gcs() reads
-    back: source, policy_category, text, raw_gcs_path.
-    """
-    client = storage.Client(project=config.PROJECT_ID)
-    bucket = client.bucket(bucket_name)
-
-    count = 0
-    for raw_prefix, processed_prefix in _RAW_TO_PROCESSED.items():
-        for blob in bucket.list_blobs(prefix=raw_prefix):
-            filename = blob.name.rsplit("/", 1)[-1]
-            if "." not in filename:
-                continue
-            text = parse_blob(blob)
-            record = {
-                "source": filename,
-                "policy_category": extract_policy_category(text),
-                "text": text,
-                "raw_gcs_path": f"gs://{bucket_name}/{blob.name}",
-            }
-
-            processed_name = filename.rsplit(".", 1)[0] + ".json"
-            processed_blob = bucket.blob(f"{processed_prefix}{processed_name}")
-            processed_blob.upload_from_string(
-                json.dumps(record, indent=2), content_type="application/json"
+    documents = []
+    if extension == ".pdf":
+        with fitz.open(str(file_path)) as pdf:
+            for page_number in range(pdf.page_count):
+                text = _clean_text(pdf.load_page(page_number).get_text("text"))
+                if text:
+                    documents.append(
+                        Document(
+                            page_content=text,
+                            metadata={
+                                "source": file_path.name,
+                                "source_path": str(file_path),
+                                "page": page_number + 1,
+                                "policy_category": extract_policy_category(text),
+                            },
+                        )
+                    )
+    elif extension == ".docx":
+        doc = DocxDocument(str(file_path))
+        text = _clean_text("\n".join(paragraph.text for paragraph in doc.paragraphs))
+        if text:
+            documents.append(
+                Document(
+                    page_content=text,
+                    metadata={
+                        "source": file_path.name,
+                        "source_path": str(file_path),
+                        "page": None,
+                        "policy_category": extract_policy_category(text),
+                    },
+                )
             )
-            logger.info("  %s  ->  %s", blob.name, processed_blob.name)
-            count += 1
+    else:
+        text = _clean_text(file_path.read_text(encoding="utf-8"))
+        if text:
+            documents.append(
+                Document(
+                    page_content=text,
+                    metadata={
+                        "source": file_path.name,
+                        "source_path": str(file_path),
+                        "page": 1,
+                        "policy_category": extract_policy_category(text),
+                    },
+                )
+            )
 
-    return count
+    if not documents:
+        raise ValueError("The document is empty or contains no extractable text.")
+    return documents
+
+
+def save_processed_document(document: Document, output_dir: str) -> str:
+    os.makedirs(output_dir, exist_ok=True)
+    source = document.metadata["source"]
+    stem = os.path.splitext(source)[0]
+    page = document.metadata.get("page") or 1
+    output_path = os.path.join(output_dir, f"{stem}_p{page}.json")
+    record = {
+        "source": source,
+        "source_path": document.metadata.get("source_path"),
+        "page": document.metadata.get("page"),
+        "policy_category": document.metadata.get("policy_category", "Unknown"),
+        "text": document.page_content,
+    }
+    with open(output_path, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, ensure_ascii=False, indent=2)
+    return output_path
