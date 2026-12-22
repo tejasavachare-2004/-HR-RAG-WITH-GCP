@@ -38,6 +38,27 @@ def collection_exists(collection_name: str) -> bool:
     return client.count(collection_name).count > 0
 
 
+def _validate_collection_dimension(collection_name: str, embedding_dimension: int) -> None:
+    client = _qdrant_client()
+    if not client.collection_exists(collection_name):
+        return
+    collection = client.get_collection(collection_name)
+    vectors = collection.config.params.vectors
+    if hasattr(vectors, "size"):
+        collection_dimension = vectors.size
+    elif isinstance(vectors, dict):
+        collection_dimension = vectors.get("size")
+    else:
+        return
+    if collection_dimension != embedding_dimension:
+        raise RuntimeError(
+            f"Qdrant collection '{collection_name}' has {collection_dimension}-dimension vectors, "
+            f"but Nomic embeddings are {embedding_dimension}-dimension. "
+            "The collection must be recreated and re-embedded with Nomic; "
+            "do not mix vectors from different embedding models."
+        )
+
+
 class LocalVectorStore:
     def __init__(self, collection_name: str):
         self.collection_name = collection_name
@@ -150,6 +171,8 @@ def build_vector_store(
             collection_name=collection_name,
             vectors_config=VectorParams(size=dimension, distance=Distance.COSINE),
         )
+    else:
+        _validate_collection_dimension(collection_name, dimension)
 
     if not chunks:
         raise ValueError("Cannot build a vector collection without document chunks.")
@@ -267,6 +290,8 @@ def upsert_document_chunks(
             collection_name=collection_name,
             vectors_config=VectorParams(size=dimension, distance=Distance.COSINE),
         )
+    else:
+        _validate_collection_dimension(collection_name, dimension)
     vectors = embeddings.embed_documents([chunk.page_content for chunk in chunks])
     points = [
         PointStruct(

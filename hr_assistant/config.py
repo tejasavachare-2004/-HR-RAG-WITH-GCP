@@ -21,9 +21,16 @@ GEMINI_REQUEST_TIMEOUT_SECONDS = int(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS",
 
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
+OLLAMA_MODEL_SETTING = os.getenv("OLLAMA_MODEL", "").strip()
+OLLAMA_MODEL = (
+    "llama3.1:8b"
+    if not OLLAMA_MODEL_SETTING or "qwen" in OLLAMA_MODEL_SETTING.lower()
+    else OLLAMA_MODEL_SETTING
+)
+OLLAMA_EMBEDDING_MODEL = "nomic-embed-text"
 OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "4096"))
 OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "512"))
+OLLAMA_NUM_GPU = int(os.getenv("OLLAMA_NUM_GPU", "0"))
 OLLAMA_REQUEST_TIMEOUT = int(os.getenv("OLLAMA_REQUEST_TIMEOUT", "120"))
 
 ## LOCAL STORAGE
@@ -37,7 +44,7 @@ VECTOR_DB_DIR = os.getenv("VECTOR_DB_DIR", os.path.join(STORAGE_DIR, "vector_db"
 
 ## MODELS
 
-EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2")
+EMBEDDING_MODEL_NAME = OLLAMA_EMBEDDING_MODEL
 RERANKER_MODEL_NAME = os.getenv(
     "RERANKER_MODEL_NAME", "cross-encoder/ms-marco-MiniLM-L-6-v2"
 )
@@ -75,11 +82,10 @@ HR_POLICY_CATEGORIES = {
     "Code of Conduct", "Holidays", "Maternity Paternity", "Travel Expense", "Exit Process",
 }
 
-# Post-rerank relevance score cutoff — below this, the tool reports "not
-# found" instead of returning a stray, technically-in-scope-but-irrelevant
-# chunk. Cross-encoder scores are normalized to ~0-1; calibrate
-# empirically against real queries rather than trusting it blindly.
-RELEVANCE_THRESHOLD = 0.35
+# Post-rerank relevance score cutoff. Calibrated against the local
+# ms-marco CrossEncoder: relevant PDF evidence can score around 0.27 after
+# sigmoid normalization, while adjacent but non-answering chunks score lower.
+RELEVANCE_THRESHOLD = 0.25
 
 ## RELIABILITY — local input/output safety guardrail
 

@@ -25,6 +25,10 @@ if ($provider -eq "ollama") {
     if ($installed -notcontains $model) {
         throw "Ollama model '$model' is not installed. Run 'ollama pull $model' manually; the setup script will not download models."
     }
+    $embeddingModel = & $venvPython -c "from hr_assistant import config; print(config.OLLAMA_EMBEDDING_MODEL)"
+    if ($installed -notcontains $embeddingModel -and $installed -notcontains "$embeddingModel`:latest") {
+        throw "Ollama embedding model '$embeddingModel' is not installed. Run 'ollama pull $embeddingModel' manually."
+    }
 } elseif ($provider -eq "gemini") {
     if ($envCheck -eq "missing") {
         throw "GEMINI_API_KEY is missing. Set it in .env to use the Gemini provider."
@@ -35,7 +39,7 @@ if ($provider -eq "ollama") {
 
 New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot "storage\vector_db") | Out-Null
 try {
-    & $venvPython -c "from huggingface_hub import snapshot_download; from hr_assistant import config; [snapshot_download(repo_id=model, local_files_only=True) for model in (config.EMBEDDING_MODEL_NAME, config.RERANKER_MODEL_NAME)]"
+    & $venvPython -c "from huggingface_hub import snapshot_download; from hr_assistant import config; snapshot_download(repo_id=config.RERANKER_MODEL_NAME, local_files_only=True)"
     if ($LASTEXITCODE -ne 0) {
         throw "Local model files are missing."
     }

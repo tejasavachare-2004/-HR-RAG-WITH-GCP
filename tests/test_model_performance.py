@@ -7,24 +7,11 @@ from hr_assistant.pipeline import ask
 
 
 def test_embedding_and_reranker_models_are_singletons(monkeypatch):
-    instances = []
-
-    class Model:
-        device = "cpu"
-
-        def __init__(self, model_name, device):
-            instances.append((model_name, device))
-
-        def encode(self, texts, normalize_embeddings=True):
-            return [[0.1, 0.2] for _ in texts]
-
-    monkeypatch.setattr(embeddings, "SentenceTransformer", Model)
-    embeddings._load_model.cache_clear()
     embeddings.get_embeddings_model.cache_clear()
-    first = embeddings.get_embeddings_model("test-embed", "cpu")
-    second = embeddings.get_embeddings_model("test-embed", "cpu")
+    first = embeddings.get_embeddings_model("nomic-embed-text", "http://localhost:11434")
+    second = embeddings.get_embeddings_model("nomic-embed-text", "http://localhost:11434")
     assert first is second
-    assert instances == [("test-embed", "cpu")]
+    assert first.model_name == "nomic-embed-text"
 
     reranker_instances = []
 

@@ -19,15 +19,15 @@ def test_ollama_is_default_and_does_not_require_gemini_key(monkeypatch):
 
     monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
     monkeypatch.setattr(config, "GEMINI_API_KEY", None)
-    monkeypatch.setattr(config, "OLLAMA_MODEL", "qwen2.5:3b")
-    monkeypatch.setattr(llm, "_ollama_tags", lambda: [{"name": "qwen2.5:3b"}])
+    monkeypatch.setattr(config, "OLLAMA_MODEL", "llama3.1:8b")
+    monkeypatch.setattr(llm, "_ollama_tags", lambda: [{"name": "llama3.1:8b"}])
     monkeypatch.setattr("langchain_ollama.ChatOllama", FakeOllama)
 
     first = llm.get_llm()
     second = llm.get_llm()
     assert first is second
     assert len(created) == 1
-    assert created[0]["model"] == "qwen2.5:3b"
+    assert created[0]["model"] == "llama3.1:8b"
     assert created[0]["num_ctx"] == config.OLLAMA_NUM_CTX
     assert created[0]["num_predict"] == config.OLLAMA_NUM_PREDICT
     assert created[0]["sync_client_kwargs"]["timeout"] == config.OLLAMA_REQUEST_TIMEOUT
@@ -46,10 +46,10 @@ def test_missing_ollama_service_has_actionable_error(monkeypatch):
 
 def test_missing_ollama_model_has_pull_command(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
-    monkeypatch.setattr(config, "OLLAMA_MODEL", "qwen2.5:3b")
+    monkeypatch.setattr(config, "OLLAMA_MODEL", "llama3.1:8b")
     monkeypatch.setattr(llm, "_ollama_tags", lambda: [{"name": "other-model:latest"}])
 
-    with pytest.raises(llm.ProviderConfigurationError, match="ollama pull qwen2.5:3b"):
+    with pytest.raises(llm.ProviderConfigurationError, match="ollama pull llama3.1:8b"):
         llm.validate_provider()
 
 
@@ -86,8 +86,8 @@ def test_gemini_requires_key_only_when_selected(monkeypatch):
 
 def test_provider_error_formatting_is_explicit(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
-    monkeypatch.setattr(config, "OLLAMA_MODEL", "qwen2.5:3b")
-    assert "ollama pull qwen2.5:3b" in llm.provider_error_message(
+    monkeypatch.setattr(config, "OLLAMA_MODEL", "llama3.1:8b")
+    assert "ollama pull llama3.1:8b" in llm.provider_error_message(
         RuntimeError("model not found: 404")
     )
     assert "Start the Ollama application" in llm.provider_error_message(

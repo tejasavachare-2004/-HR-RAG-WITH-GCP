@@ -44,13 +44,13 @@ foreach ($directory in @("storage", "storage/documents", "storage/processed", "s
 
 if (-not (Test-Path (Join-Path $ProjectRoot ".env"))) {
     Copy-Item (Join-Path $ProjectRoot ".env.example") (Join-Path $ProjectRoot ".env")
-    Write-Host "Created .env. Set GEMINI_API_KEY inside .env before chatting."
+    Write-Host "Created .env with llama3.1:8b and nomic-embed-text as the local models."
 } else {
     Write-Host "Existing .env preserved."
 }
 
 if (-not $SkipModels) {
-    & $venvPython -c "from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2'); CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')"
+    & $venvPython -c "from sentence_transformers import CrossEncoder; CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')"
 }
 
 & $venvPython -c "import langchain, langgraph, langchain_google_genai, sentence_transformers, qdrant_client, streamlit, fitz, docx"

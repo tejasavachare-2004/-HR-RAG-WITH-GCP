@@ -2,6 +2,8 @@ import hashlib
 import os
 from types import SimpleNamespace
 
+import fitz
+
 from hr_assistant import config, tools, vector_store
 from hr_assistant.ingestion import (
     _save_document_index,
@@ -37,6 +39,19 @@ def _setup(tmp_path, monkeypatch):
 
 def _upload(name, text):
     data = text.encode("utf-8")
+    return SimpleNamespace(
+        name=name,
+        size=len(data),
+        getbuffer=lambda: memoryview(data),
+    )
+
+
+def _upload_pdf(name, text):
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_text((72, 72), text)
+    data = pdf.tobytes()
+    pdf.close()
     return SimpleNamespace(
         name=name,
         size=len(data),
@@ -96,6 +111,41 @@ def test_annual_paid_leave_retrieves_active_unknown_category_and_cites_source(
     assert "[Source: sample_policy.md, page: 1]" in result
     assert "20 days of paid annual leave" in result
     assert "holidays_policy.txt" not in result
+
+
+def test_plural_annual_leaves_from_uploaded_pdf_retrieves_and_cites(
+    tmp_path,
+    monkeypatch,
+):
+    _setup(tmp_path, monkeypatch)
+    ingest_uploaded_file(
+        _upload_pdf(
+            "annual_leave_policy.pdf",
+            "EMPLOYEE POLICY\n"
+            "1. Annual Leave\n"
+            "Full-time employees receive 20 days of paid annual leave each year.",
+        )
+    )
+
+    seen = []
+
+    def rerank_below_previous_floor(question, candidates, top_n):
+        seen.extend(candidates)
+        return [
+            (doc, 0.27 if "20 days of paid annual leave" in doc.page_content else 0.08)
+            for doc in candidates[:top_n]
+        ]
+
+    monkeypatch.setattr(tools, "rerank_with_scores", rerank_below_previous_floor)
+    search = tools.create_guarded_search_tool(
+        vector_store.load_vector_store(config.QDRANT_COLLECTION_NAME)
+    )
+    result = search.invoke({"question": "How many annual leaves?"})
+
+    assert tools._query_categories("How many annual leaves?") == {"Leave"}
+    assert any("20 days of paid annual leave" in doc.page_content for doc in seen)
+    assert "[Source: annual_leave_policy.pdf, page: 1]" in result
+    assert "20 days of paid annual leave" in result
 
 
 def test_conflicting_active_leave_policies_are_both_retrieved_and_cited(

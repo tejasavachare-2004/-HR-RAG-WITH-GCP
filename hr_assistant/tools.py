@@ -27,7 +27,7 @@ from hr_assistant.ingestion import active_documents
 NOT_FOUND_SENTINEL = "NOT_FOUND: no relevant HR policy content matched this question."
 
 _LEAVE_QUERY = re.compile(
-    r"\b(?:annual(?:\s+paid)?|paid\s+annual|sick|casual|unpaid)\s+leave\b"
+    r"\b(?:annual(?:\s+paid)?|paid\s+annual|sick|casual|unpaid)\s+leaves?\b"
     r"|\bleave\s+(?:days?|balance|entitlement|policy)\b",
     re.IGNORECASE,
 )
@@ -39,7 +39,7 @@ _HOLIDAY_QUERY = re.compile(
 )
 _UNKNOWN_CATEGORY_HEADINGS = {
     "Leave": re.compile(
-        r"^(?:annual(?:\s+paid)?\s+leave|paid\s+annual\s+leave|"
+        r"^(?:annual(?:\s+paid)?\s+leaves?|paid\s+annual\s+leaves?|"
         r"sick\s+leave|casual\s+leave|unpaid\s+leave|leave\s+policy)$",
         re.IGNORECASE,
     ),
